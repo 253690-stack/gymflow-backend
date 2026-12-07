@@ -23,6 +23,10 @@ class AuthRequest(BaseModel):
     nombre: Optional[str] = None
     rol: Optional[str] = "ATLETA"
 
+class AtletaResumen(BaseModel):
+    nombre: str
+    correo: str
+    
 class AuthResponse(BaseModel):
     token: str
     usuarioId: str
@@ -46,6 +50,8 @@ class ContactRequest(BaseModel):
 
 class DeviceTokenRequest(BaseModel):
     fcmToken: str
+
+    
 
 # --- BASE DE DATOS EN MEMORIA ---
 users_db = {}       # correo -> {id, correo, pass, nombre, rol}
@@ -209,6 +215,19 @@ def delete_rutina(id: str, current_user: dict = Depends(get_current_user)):
     
     del rutinas_db[id]
     return {"status": "ok"}
+
+
+
+@app.get("/atletas", response_model=List[AtletaResumen])
+def get_atletas(current_user: dict = Depends(get_current_user)):
+    if current_user["rol"] != "COACH":
+        raise HTTPException(status_code=403, detail="Solo los Coaches pueden consultar atletas")
+    
+    return [
+        AtletaResumen(nombre=u["nombre"], correo=u["correo"])
+        for u in users_db.values()
+        if u.get("rol") == "ATLETA"
+    ]
 
 # --- ENDPOINTS DE SOPORTE Y DISPOSITIVOS FCM ---
 @app.post("/contact")
