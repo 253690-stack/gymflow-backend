@@ -26,7 +26,7 @@ class AuthRequest(BaseModel):
 class AtletaResumen(BaseModel):
     nombre: str
     correo: str
-    
+
 class AuthResponse(BaseModel):
     token: str
     usuarioId: str
@@ -129,15 +129,13 @@ def get_me(current_user: dict = Depends(get_current_user)):
 # --- ENDPOINTS CRUD DE RUTINAS (Aisladas por usuario y rol) ---
 @app.get("/rutinas", response_model=List[Rutina])
 def get_rutinas(current_user: dict = Depends(get_current_user)):
-    resultado = []
-    for item in rutinas_db.values():
-        es_dueno = item["owner_id"] == current_user["id"]
-        es_asignada_a_mi = (
-            item.get("atletaCorreo") is not None
-            and item["atletaCorreo"].strip().lower() == current_user["correo"]
-        )
-        if es_dueno or es_asignada_a_mi:
-            resultado.append(Rutina(**item))
+    correo_actual = current_user["correo"].strip().lower()
+    resultado = [
+        Rutina(**r)
+        for r in rutinas_db.values()
+        if r.get("owner_id") == current_user["id"]
+        or (r.get("atletaCorreo") and r["atletaCorreo"].strip().lower() == correo_actual)
+    ]
     return resultado
 
 @app.post("/rutinas", response_model=Rutina)
@@ -149,6 +147,25 @@ def create_rutina(rutina: Rutina, current_user: dict = Depends(get_current_user)
     # Solo un COACH puede asignar rutinas a otro correo de atleta
     if atleta_destino and current_user["rol"] != "COACH":
         raise HTTPException(status_code=403, detail="Solo un Coach puede asignar rutinas a atletas")
+    if atleta_destino:
+        print(f"[FCM] Buscando token para: {atleta_destino} | Apps init: {bool(firebase_admin._apps)}")
+        token_fcm = devices_db.get(atleta_destino)
+        if not token_fcm:
+            print(f"[FCM] No hay token registrado para {atleta_destino}. Tokens actuales: {list(devices_db.keys())}")
+        elif firebase_admin._apps:
+            try:
+                mensaje = messaging.Message(
+                    notification=messaging.Notification(
+                        title="¡Nuevo plan de entrenamiento!",
+                        body=f"Tu coach te asignó: {rutina.nombre}"
+                    ),
+                    data={"rutinaId": rutina_id},
+                    token=token_fcm
+                )
+                msg_id = messaging.send(mensaje)
+                print(f"[FCM] Enviado correctamente: {msg_id}")
+            except Exception as e:
+                print(f"[FCM] Error de Firebase: {e}")
 
     registro = {
         "id": rutina_id,
