@@ -3,8 +3,18 @@ from pydantic import BaseModel
 from typing import List, Optional
 import uuid
 from datetime import datetime
+import os
+import json
+import firebase_admin
+from firebase_admin import credentials, messaging
 
 app = FastAPI(title="GymFlow API", version="1.0.0")
+
+firebase_creds_raw = os.getenv("FIREBASE_CREDENTIALS_JSON")
+if firebase_creds_raw and not firebase_admin._apps:
+    cred_dict = json.loads(firebase_creds_raw)
+    cred = credentials.Certificate(cred_dict)
+    firebase_admin.initialize_app(cred)
 
 # --- MODELOS ---
 class AuthRequest(BaseModel):
@@ -40,7 +50,7 @@ class DeviceTokenRequest(BaseModel):
 # --- BASE DE DATOS EN MEMORIA ---
 users_db = {}       # correo -> {id, correo, pass, nombre, rol}
 rutinas_db = {}     # rutina_id -> dict con datos de Rutina + owner_id
-devices_db = {}     # user_id -> fcmToken
+devices_db: dict[str, str] = {}    # correo -> fcmToken
 contacts_db = []    # mensajes de Contáctame
 
 # --- DEPENDENCIA DE SEGURIDAD (Valida Token y devuelve usuario actual) ---
@@ -146,8 +156,25 @@ def create_rutina(rutina: Rutina, current_user: dict = Depends(get_current_user)
         "owner_id": current_user["id"]
     }
     rutinas_db[rutina_id] = registro
-    return Rutina(**registro)
 
+    # Enviar notificación push FCM si el Coach asignó la rutina a un atleta registrado
+    if atleta_destino and firebase_admin._apps:
+        token_fcm = devices_db.get(atleta_destino)
+        if token_fcm:
+            try:
+                mensaje = messaging.Message(
+                    notification=messaging.Notification(
+                        title="¡Nuevo plan de entrenamiento!",
+                        body=f"Tu coach te asignó: {rutina.nombre}"
+                    ),
+                    data={"rutinaId": rutina_id},
+                    token=token_fcm
+                )
+                messaging.send(mensaje)
+            except Exception as e:
+                print(f"Error enviando push FCM: {e}")
+
+    return Rutina(**registro)
 @app.put("/rutinas/{id}", response_model=Rutina)
 def update_rutina(id: str, rutina: Rutina, current_user: dict = Depends(get_current_user)):
     existente = rutinas_db.get(id)
@@ -196,11 +223,13 @@ def send_contact(req: ContactRequest, current_user: dict = Depends(get_current_u
     return {"status": "ok", "detail": "Mensaje recibido correctamente"}
 
 @app.post("/devices")
-def register_device(req: DeviceTokenRequest, current_user: dict = Depends(get_current_user)):
-    devices_db[current_user["id"]] = req.fcmToken
-    return {"status": "ok"}
+def register_device(data: DeviceTokenRequest, current_user: dict = Depends(get_current_user)):
+    correo = current_user["correo"].strip().lower()
+    devices_db[correo] = data.fcmToken.strip()
+    return {"status": "ok", "correo": correo}
 
 @app.delete("/devices")
 def unregister_device(current_user: dict = Depends(get_current_user)):
-    devices_db.pop(current_user["id"], None)
-    return {"status": "ok"}
+    correo = current_user["correo"].strip().lower()
+    devices_db.pop(correo, None)
+    return {"status": "deleted"}
